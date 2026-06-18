@@ -127,6 +127,10 @@ def _get_backend_priorities(
                 AttentionBackendEnum.FLASHINFER_MLA,
                 AttentionBackendEnum.TRITON_MLA,
                 AttentionBackendEnum.FLASHMLA_SPARSE,
+                # PR #38476: A800/SM80 sparse-MLA Triton fallback (after
+                # FLASHMLA_SPARSE so SM90 still prefers FlashMLA; SM80 rejects
+                # FLASHMLA_SPARSE on compute-capability and lands here).
+                AttentionBackendEnum.TRITON_MLA_SPARSE,
             ]
     else:
         if device_capability.major == 10:

@@ -600,6 +600,22 @@ class DeepseekV32IndexerCache(torch.nn.Module, AttentionLayerBase):
         return DeepseekV32IndexerBackend
 
 
+class _SharedIndexerStub:
+    """Param-free stand-in for the DSA Indexer on IndexShare "shared" layers.
+    Carries only what the MLA wrapper / sparse-MLA impl read (topk_tokens,
+    topk_indices_buffer, n_head, head_dim). Never called at runtime (skip_topk
+    reuses the previous "full" layer's top-k). Holds NO nn.Parameter, so the
+    official GLM-5.2 checkpoint (indexer weights only on full layers) loads
+    without the strict weight-init check flagging shared-layer indexer.k_norm.
+    """
+
+    def __init__(self, config, topk_indices_buffer):
+        self.topk_tokens = config.index_topk
+        self.topk_indices_buffer = topk_indices_buffer
+        self.n_head = config.index_n_heads
+        self.head_dim = config.index_head_dim
+
+
 class Indexer(nn.Module):
     def __init__(
         self,
@@ -1006,20 +1022,10 @@ class DeepseekV2MLAAttention(nn.Module):
                 rope_parameters=config.rope_parameters,
                 is_neox_style=not getattr(config, "indexer_rope_interleave", False),
             )
-            self.indexer = Indexer(
-                vllm_config,
-                config,
-                hidden_size,
-                q_lora_rank,
-                quant_config,
-                cache_config,
-                topk_indices_buffer,
-                f"{prefix}.indexer",
-                is_inplace_rope=self.indexer_rope_emb.enabled(),
-            )
 
-            # IndexCache config
-            # Refer: https://arxiv.org/abs/2603.12201 for more details.
+            # IndexShare (https://arxiv.org/abs/2603.12201): compute skip_topk
+            # FIRST so the real param-bearing Indexer is built only on "full"
+            # layers; "shared" layers reuse the previous full layer's top-k.
             _index_topk_freq = getattr(config, "index_topk_freq", 1)
             _index_topk_pattern = getattr(config, "index_topk_pattern", None)
             _index_skip_topk_offset = getattr(config, "index_skip_topk_offset", 2)
@@ -1032,6 +1038,24 @@ class DeepseekV2MLAAttention(nn.Module):
                 )
             elif 0 <= layer_id < len(_index_topk_pattern):
                 _skip_topk = _index_topk_pattern[layer_id] == "S"
+
+            # PR#38476 follow-up: build the real Indexer only on "full" layers;
+            # "shared" layers get a param-free stub (no indexer weights in the
+            # official GLM-5.2 checkpoint). skip_topk=True -> never called.
+            if not _skip_topk:
+                self.indexer = Indexer(
+                    vllm_config,
+                    config,
+                    hidden_size,
+                    q_lora_rank,
+                    quant_config,
+                    cache_config,
+                    topk_indices_buffer,
+                    f"{prefix}.indexer",
+                    is_inplace_rope=self.indexer_rope_emb.enabled(),
+                )
+            else:
+                self.indexer = _SharedIndexerStub(config, topk_indices_buffer)
 
         else:
             self.indexer_rope_emb = None
