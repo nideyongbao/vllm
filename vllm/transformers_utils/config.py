@@ -86,6 +86,10 @@ class LazyConfigDict(dict):
 
 
 _CONFIG_REGISTRY: dict[str, type[PretrainedConfig]] = LazyConfigDict(
+    # MiniMax-M3 (A800 backport): text core + VL wrapper + standalone MTP head.
+    minimax_m3_text="MiniMaxM3TextConfig",
+    minimax_m3_vl="MiniMaxM3Config",
+    minimax_m3_mtp="MiniMaxM3MTPConfig",
     afmoe="AfmoeConfig",
     bagel="BagelConfig",
     umm="CheersConfig",

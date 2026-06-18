@@ -18,6 +18,12 @@ class MoEActivation(Enum):
     GELU_TANH = "gelu_tanh"
     RELU2 = "relu2"
     SWIGLUOAI = "swigluoai"
+    # SWIGLUOAI expects gate/up *interleaved* in w13 ([gate0, up0, gate1, ...]),
+    # as in gpt-oss checkpoints. SWIGLUOAI_UNINTERLEAVE has identical math but
+    # expects the *packed* layout ([all gates; all ups]), as produced by a
+    # MergedColumnParallelLinear gate_up_proj (e.g. MiniMax-M3). Ported from
+    # vLLM main for the MiniMax-M3 A800 backport.
+    SWIGLUOAI_UNINTERLEAVE = "swigluoai_uninterleave"
     SWIGLUSTEP = "swiglustep"
 
     # Non-gated activations (no mul with gate) expect input of shape [..., d]
@@ -73,6 +79,7 @@ _CUSTOM_OP_NAMES: dict[MoEActivation, str] = {
     MoEActivation.GELU: "gelu_and_mul",
     MoEActivation.GELU_TANH: "gelu_tanh_and_mul",
     MoEActivation.SWIGLUOAI: "swigluoai_and_mul",
+    MoEActivation.SWIGLUOAI_UNINTERLEAVE: "silu_and_mul_with_clamp",
     MoEActivation.SWIGLUSTEP: "swiglustep_and_mul",
     MoEActivation.RELU2: "relu2",
     MoEActivation.SILU_NO_MUL: "silu_and_mul",
@@ -129,6 +136,17 @@ def apply_moe_activation(
         torch.ops._C.gelu_tanh_and_mul(output, input)
     elif activation == MoEActivation.SWIGLUOAI:
         torch.ops._C.swigluoai_and_mul(output, input)
+    elif activation == MoEActivation.SWIGLUOAI_UNINTERLEAVE:
+        # SwiGLU-OAI on packed w13 ([all gates; all ups]), used by MiniMax-M3
+        # routed experts. Native torch impl (image-independent, no dependency on
+        # the 5-arg _C.silu_and_mul_with_clamp ABI): matches SiluAndMulWithClamp
+        # with MiniMax-M3's constants (alpha=1.702, beta=1.0, limit=7.0 -- the
+        # canonical swiglu-oai constants also baked into swigluoai_and_mul).
+        _limit, _alpha, _beta = 7.0, 1.702, 1.0
+        d = input.shape[-1] // 2
+        gate = torch.clamp(input[..., :d], max=_limit)
+        up = torch.clamp(input[..., d:], min=-_limit, max=_limit)
+        output.copy_(gate * torch.sigmoid(_alpha * gate) * (up + _beta))
     elif activation == MoEActivation.SWIGLUSTEP:
         from vllm.model_executor.layers.activation import swiglustep_and_mul_triton
 

@@ -1,0 +1,6 @@
+# Regenerable / build artifacts — not committed.
+vllm-patched-pkg/
+minimax3-tiny/model.safetensors
+logs/
+__pycache__/
+*.pyc
